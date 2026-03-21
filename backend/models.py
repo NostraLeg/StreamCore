@@ -145,3 +145,31 @@ class Token(BaseModel):
 # Role Update Model
 class RoleUpdate(BaseModel):
     new_role: UserRole
+
+# Plugin Models
+class PluginStatus(str, Enum):
+    ACTIVE = "active"
+    INACTIVE = "inactive"
+    ERROR = "error"
+
+class Plugin(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    name: str
+    slug: str  # e.g. "claude-octopus"
+    version: str
+    description: str
+    author: str
+    source_url: str
+    installed_at: datetime = Field(default_factory=datetime.utcnow)
+    status: PluginStatus = PluginStatus.ACTIVE
+    capabilities: List[str] = []
+    config: Dict[str, Any] = {}
+
+class PluginInstallRequest(BaseModel):
+    source_url: str
+    config: Optional[Dict[str, Any]] = None
+
+class PluginInstallShorthand(BaseModel):
+    """Accepts either a full Git URL or a name@registry shorthand."""
+    ref: str  # e.g. "octo@nyldn-plugins" or full URL
+    config: Optional[Dict[str, Any]] = None

@@ -16,6 +16,7 @@ from urllib.parse import unquote
 from models import *
 from auth import *
 from iptv_generator import IPTVGenerator, StreamProxy
+from plugin_manager import build_plugin
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -405,6 +406,105 @@ async def update_user_role(
         raise HTTPException(status_code=404, detail="User not found")
     
     return {"message": f"User role updated to {role_data.new_role.value}"}
+
+# =======================
+# PLUGIN MARKETPLACE ROUTES
+# =======================
+
+@api_router.get("/plugins", response_model=List[Plugin])
+async def list_plugins(current_user: User = Depends(admin_required)):
+    """List all installed plugins – Admin only."""
+    docs = await db.plugins.find({}).to_list(1000)
+    return [Plugin(**d) for d in docs]
+
+
+@api_router.post("/plugins/marketplace/add", response_model=Plugin, status_code=201)
+async def marketplace_add(
+    install_req: PluginInstallRequest,
+    current_user: User = Depends(admin_required),
+):
+    """Install a plugin from a Git repository URL – Admin only.
+
+    Example::
+
+        POST /api/plugins/marketplace/add
+        {"source_url": "https://github.com/nyldn/claude-octopus.git"}
+    """
+    # Prevent duplicate installs
+    existing = await db.plugins.find_one({"source_url": install_req.source_url})
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Plugin from '{install_req.source_url}' is already installed.",
+        )
+
+    plugin = build_plugin(install_req.source_url, install_req.config)
+    await db.plugins.insert_one(plugin.dict())
+    return plugin
+
+
+@api_router.post("/plugins/install", response_model=Plugin, status_code=201)
+async def plugin_install(
+    install_req: PluginInstallShorthand,
+    current_user: User = Depends(admin_required),
+):
+    """Install a plugin by shorthand (``name@registry``) or full Git URL.
+
+    Example::
+
+        POST /api/plugins/install
+        {"ref": "octo@nyldn-plugins"}
+    """
+    from plugin_manager import resolve_source_url
+    try:
+        source_url = resolve_source_url(install_req.ref)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    existing = await db.plugins.find_one({"source_url": source_url})
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Plugin '{install_req.ref}' is already installed.",
+        )
+
+    plugin = build_plugin(install_req.ref, install_req.config)
+    await db.plugins.insert_one(plugin.dict())
+    return plugin
+
+
+@api_router.put("/plugins/{plugin_id}/toggle", response_model=Plugin)
+async def toggle_plugin(
+    plugin_id: str,
+    current_user: User = Depends(admin_required),
+):
+    """Enable or disable an installed plugin – Admin only."""
+    doc = await db.plugins.find_one({"id": plugin_id})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Plugin not found")
+
+    plugin = Plugin(**doc)
+    new_status = (
+        PluginStatus.INACTIVE
+        if plugin.status == PluginStatus.ACTIVE
+        else PluginStatus.ACTIVE
+    )
+    await db.plugins.update_one({"id": plugin_id}, {"$set": {"status": new_status}})
+    plugin.status = new_status
+    return plugin
+
+
+@api_router.delete("/plugins/{plugin_id}")
+async def uninstall_plugin(
+    plugin_id: str,
+    current_user: User = Depends(admin_required),
+):
+    """Uninstall a plugin – Admin only."""
+    result = await db.plugins.delete_one({"id": plugin_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Plugin not found")
+    return {"message": "Plugin uninstalled successfully"}
+
 
 # Include the router in the main app
 app.include_router(api_router)
