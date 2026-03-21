@@ -476,6 +476,140 @@ class SecureIPTVTester:
             self.log(f"❌ Channel deletion by admin failed: {result['data']}", "ERROR")
             return False
     
+    def test_plugin_marketplace(self) -> bool:
+        """Test plugin marketplace endpoints."""
+        self.log("Testing plugin marketplace...")
+
+        # 1. Non-admin must be blocked from listing plugins
+        result = self.make_request("GET", "/plugins", auth_token=self.tokens.get("user"))
+        if result["status_code"] == 403:
+            self.log("✅ Non-admin blocked from listing plugins")
+        else:
+            self.log("❌ Non-admin not blocked from listing plugins", "ERROR")
+            return False
+
+        # 2. Admin can list plugins (empty at first)
+        result = self.make_request("GET", "/plugins", auth_token=self.tokens.get("admin"))
+        if result["success"] and isinstance(result["data"], list):
+            self.log("✅ Admin can list plugins")
+        else:
+            self.log(f"❌ Admin listing plugins failed: {result['data']}", "ERROR")
+            return False
+
+        # 3. Install via shorthand  octo@nyldn-plugins
+        result = self.make_request(
+            "POST", "/plugins/install",
+            {"ref": "octo@nyldn-plugins"},
+            auth_token=self.tokens.get("admin"),
+        )
+        if result["success"] and result["status_code"] == 201:
+            plugin = result["data"]
+            if plugin.get("slug") == "claude-octopus" and plugin.get("status") == "active":
+                self.log("✅ Installed octo@nyldn-plugins (Octopus) successfully")
+                self.test_data["octopus_plugin_id"] = plugin["id"]
+            else:
+                self.log(f"❌ Plugin data unexpected: {plugin}", "ERROR")
+                return False
+        else:
+            self.log(f"❌ Plugin install by shorthand failed: {result['data']}", "ERROR")
+            return False
+
+        # 4. Duplicate install must return 409
+        result = self.make_request(
+            "POST", "/plugins/install",
+            {"ref": "octo@nyldn-plugins"},
+            auth_token=self.tokens.get("admin"),
+        )
+        if result["status_code"] == 409:
+            self.log("✅ Duplicate plugin install correctly rejected (409)")
+        else:
+            self.log("❌ Duplicate plugin install not rejected", "ERROR")
+            return False
+
+        # 5. Unknown alias must return 400
+        result = self.make_request(
+            "POST", "/plugins/install",
+            {"ref": "doesnotexist@nowhere"},
+            auth_token=self.tokens.get("admin"),
+        )
+        if result["status_code"] == 400:
+            self.log("✅ Unknown plugin alias correctly rejected (400)")
+        else:
+            self.log("❌ Unknown alias not rejected", "ERROR")
+            return False
+
+        # 6. Toggle (active → inactive)
+        plugin_id = self.test_data.get("octopus_plugin_id")
+        if plugin_id:
+            result = self.make_request(
+                "PUT", f"/plugins/{plugin_id}/toggle", {},
+                auth_token=self.tokens.get("admin"),
+            )
+            if result["success"] and result["data"].get("status") == "inactive":
+                self.log("✅ Plugin toggled to inactive")
+            else:
+                self.log(f"❌ Plugin toggle failed: {result['data']}", "ERROR")
+                return False
+
+            # Toggle back → active
+            result = self.make_request(
+                "PUT", f"/plugins/{plugin_id}/toggle", {},
+                auth_token=self.tokens.get("admin"),
+            )
+            if result["success"] and result["data"].get("status") == "active":
+                self.log("✅ Plugin toggled back to active")
+            else:
+                self.log(f"❌ Plugin second toggle failed: {result['data']}", "ERROR")
+                return False
+
+        # 7. Uninstall
+        if plugin_id:
+            result = self.make_request(
+                "DELETE", f"/plugins/{plugin_id}",
+                auth_token=self.tokens.get("admin"),
+            )
+            if result["success"]:
+                self.log("✅ Plugin uninstalled successfully")
+            else:
+                self.log(f"❌ Plugin uninstall failed: {result['data']}", "ERROR")
+                return False
+
+            # Confirm removed
+            result = self.make_request("GET", "/plugins", auth_token=self.tokens.get("admin"))
+            ids = [p["id"] for p in result.get("data", [])]
+            if plugin_id not in ids:
+                self.log("✅ Plugin no longer appears in listing after uninstall")
+            else:
+                self.log("❌ Plugin still listed after uninstall", "ERROR")
+                return False
+
+        return True
+
+    def test_plugin_install_via_url(self) -> bool:
+        """Test installing a plugin via the legacy marketplace/add endpoint with a full URL."""
+        self.log("Testing plugin install via full URL (marketplace/add)...")
+
+        url = "https://github.com/nyldn/claude-octopus.git"
+
+        result = self.make_request(
+            "POST", "/plugins/marketplace/add",
+            {"source_url": url},
+            auth_token=self.tokens.get("admin"),
+        )
+        if result["success"] and result["status_code"] == 201:
+            plugin = result["data"]
+            plugin_id = plugin.get("id")
+            self.log("✅ Installed plugin via full Git URL")
+            # Clean up
+            self.make_request("DELETE", f"/plugins/{plugin_id}", auth_token=self.tokens.get("admin"))
+            return True
+        elif result["status_code"] == 409:
+            self.log("✅ Plugin already installed (idempotent behaviour confirmed)")
+            return True
+        else:
+            self.log(f"❌ marketplace/add via URL failed: {result['data']}", "ERROR")
+            return False
+
     def run_comprehensive_test(self) -> Dict[str, bool]:
         """Run all tests and return results"""
         self.log("Starting comprehensive backend API testing...")
@@ -505,9 +639,13 @@ class SecureIPTVTester:
         
         # Security Testing
         test_results["security_features"] = self.test_security_features()
-        
+
         # Channel Deletion Testing
         test_results["channel_deletion"] = self.test_channel_deletion()
+
+        # Plugin Marketplace Testing
+        test_results["plugin_marketplace"] = self.test_plugin_marketplace()
+        test_results["plugin_install_via_url"] = self.test_plugin_install_via_url()
         
         # Summary
         self.log("\n" + "="*60)
