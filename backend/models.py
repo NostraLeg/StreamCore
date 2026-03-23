@@ -145,3 +145,52 @@ class Token(BaseModel):
 # Role Update Model
 class RoleUpdate(BaseModel):
     new_role: UserRole
+
+# Plugin System Models
+class PluginStatus(str, Enum):
+    ACTIVE = "active"
+    INACTIVE = "inactive"
+    ERROR = "error"
+
+class PluginHook(str, Enum):
+    ON_CHANNEL_CREATE = "on_channel_create"
+    ON_CHANNEL_DELETE = "on_channel_delete"
+    ON_PLAYLIST_CREATE = "on_playlist_create"
+    ON_STREAM_ACCESS = "on_stream_access"
+    ON_USER_LOGIN = "on_user_login"
+    ON_ACCESS_CODE_GENERATE = "on_access_code_generate"
+
+class Plugin(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    name: str
+    slug: str  # unique identifier, e.g. "analytics-plugin"
+    version: str
+    description: str
+    author: str
+    hooks: List[str] = []  # PluginHook values this plugin listens to
+    status: PluginStatus = PluginStatus.INACTIVE
+    config: Dict[str, Any] = {}
+    config_schema: Dict[str, Any] = {}  # JSON schema for config fields
+    installed_at: datetime = Field(default_factory=datetime.utcnow)
+    installed_by: str  # user_id
+    last_triggered: Optional[datetime] = None
+    trigger_count: int = 0
+    error_message: Optional[str] = None
+
+class PluginCreate(BaseModel):
+    name: str
+    slug: str
+    version: str
+    description: str
+    author: str
+    hooks: List[str] = []
+    config: Dict[str, Any] = {}
+    config_schema: Dict[str, Any] = {}
+
+class PluginConfigUpdate(BaseModel):
+    config: Dict[str, Any]
+
+class PluginEvent(BaseModel):
+    hook: str
+    payload: Dict[str, Any]
+    triggered_by: Optional[str] = None  # user_id
