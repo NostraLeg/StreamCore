@@ -16,6 +16,7 @@ from urllib.parse import unquote
 from models import *
 from auth import *
 from iptv_generator import IPTVGenerator, StreamProxy
+from plugin_manager import PluginManager
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -28,6 +29,7 @@ db = client[os.environ['DB_NAME']]
 # Initialize services
 iptv_generator = IPTVGenerator(os.environ.get('REACT_APP_BACKEND_URL', 'http://localhost:8001'))
 stream_proxy = StreamProxy()
+plugin_manager = PluginManager(db)
 
 # Create the main app without a prefix
 app = FastAPI(title="Secure IPTV Manager", version="1.0.0")
@@ -98,17 +100,24 @@ async def login_user(form_data: UserLogin):
         {"id": user.id},
         {"$set": {"last_login": datetime.utcnow()}}
     )
-    
+
+    # Fire plugin hook
+    await plugin_manager.dispatch(
+        "on_user_login",
+        {"user_id": user.id, "username": user.username, "role": user.role.value},
+        triggered_by=user.id,
+    )
+
     # Create access token
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data={"sub": user.id, "role": user.role.value}, 
+        data={"sub": user.id, "role": user.role.value},
         expires_delta=access_token_expires
     )
-    
+
     return {
         "access_token": access_token,
-        "token_type": "bearer", 
+        "token_type": "bearer",
         "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         "user_id": user.id,
         "role": user.role
@@ -136,7 +145,15 @@ async def create_channel(
     
     channel = IPTVChannel(**channel_data.dict(), created_by=current_user.id)
     await db.channels.insert_one(channel.dict())
-    
+
+    # Fire plugin hook
+    await plugin_manager.dispatch(
+        "on_channel_create",
+        {"channel_id": channel.id, "name": channel.name, "url": channel.url,
+         "category": channel.category.value, "created_by": current_user.id},
+        triggered_by=current_user.id,
+    )
+
     return channel
 
 @api_router.get("/channels", response_model=List[IPTVChannel])
@@ -165,7 +182,13 @@ async def delete_channel(
     result = await db.channels.delete_one({"id": channel_id})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Channel not found")
-    
+
+    await plugin_manager.dispatch(
+        "on_channel_delete",
+        {"channel_id": channel_id, "deleted_by": current_user.id},
+        triggered_by=current_user.id,
+    )
+
     return {"message": "Channel deleted successfully"}
 
 @api_router.post("/channels/bulk", response_model=List[IPTVChannel])
@@ -211,6 +234,14 @@ async def create_playlist(
     )
     
     await db.playlists.insert_one(playlist.dict())
+
+    await plugin_manager.dispatch(
+        "on_playlist_create",
+        {"playlist_id": playlist.id, "name": playlist.name,
+         "channel_count": len(playlist.channels), "created_by": current_user.id},
+        triggered_by=current_user.id,
+    )
+
     return playlist
 
 @api_router.get("/playlists", response_model=List[Playlist])
@@ -252,6 +283,14 @@ async def generate_access_code(
     )
     
     await db.access_codes.insert_one(access_code.dict())
+
+    await plugin_manager.dispatch(
+        "on_access_code_generate",
+        {"code": access_code.code, "playlist_id": access_code.playlist_id,
+         "created_by": current_user.id, "max_uses": access_code.max_uses},
+        triggered_by=current_user.id,
+    )
+
     return access_code
 
 @api_router.get("/access-codes", response_model=List[AccessCode])
@@ -406,6 +445,102 @@ async def update_user_role(
     
     return {"message": f"User role updated to {role_data.new_role.value}"}
 
+# =======================
+# PLUGIN SYSTEM ROUTES
+# =======================
+
+@api_router.get("/plugins", response_model=List[Plugin])
+async def list_plugins(current_user: User = Depends(admin_required)):
+    """List all installed plugins - Admin only"""
+    return await plugin_manager.get_all_plugins()
+
+@api_router.post("/plugins", response_model=Plugin)
+async def install_plugin(
+    plugin_data: PluginCreate,
+    current_user: User = Depends(admin_required)
+):
+    """Install a new plugin - Admin only"""
+    try:
+        return await plugin_manager.install_plugin(plugin_data, current_user.id)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+@api_router.get("/plugins/{plugin_id}", response_model=Plugin)
+async def get_plugin(
+    plugin_id: str,
+    current_user: User = Depends(admin_required)
+):
+    """Get plugin details - Admin only"""
+    plugin = await plugin_manager.get_plugin(plugin_id)
+    if not plugin:
+        raise HTTPException(status_code=404, detail="Plugin not found")
+    return plugin
+
+@api_router.put("/plugins/{plugin_id}/enable", response_model=Plugin)
+async def enable_plugin(
+    plugin_id: str,
+    current_user: User = Depends(admin_required)
+):
+    """Enable a plugin - Admin only"""
+    plugin = await plugin_manager.enable_plugin(plugin_id)
+    if not plugin:
+        raise HTTPException(status_code=404, detail="Plugin not found")
+    return plugin
+
+@api_router.put("/plugins/{plugin_id}/disable", response_model=Plugin)
+async def disable_plugin(
+    plugin_id: str,
+    current_user: User = Depends(admin_required)
+):
+    """Disable a plugin - Admin only"""
+    plugin = await plugin_manager.disable_plugin(plugin_id)
+    if not plugin:
+        raise HTTPException(status_code=404, detail="Plugin not found")
+    return plugin
+
+@api_router.put("/plugins/{plugin_id}/config", response_model=Plugin)
+async def update_plugin_config(
+    plugin_id: str,
+    config_data: PluginConfigUpdate,
+    current_user: User = Depends(admin_required)
+):
+    """Update plugin configuration - Admin only"""
+    plugin = await plugin_manager.update_plugin_config(plugin_id, config_data.config)
+    if not plugin:
+        raise HTTPException(status_code=404, detail="Plugin not found")
+    return plugin
+
+@api_router.delete("/plugins/{plugin_id}")
+async def uninstall_plugin(
+    plugin_id: str,
+    current_user: User = Depends(admin_required)
+):
+    """Uninstall a plugin - Admin only"""
+    deleted = await plugin_manager.uninstall_plugin(plugin_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Plugin not found")
+    return {"message": "Plugin uninstalled successfully"}
+
+@api_router.post("/plugins/hooks/dispatch")
+async def dispatch_hook(
+    event: PluginEvent,
+    current_user: User = Depends(admin_required)
+):
+    """Manually dispatch a plugin hook event - Admin only"""
+    results = await plugin_manager.dispatch(
+        event.hook, event.payload, triggered_by=current_user.id
+    )
+    return {"hook": event.hook, "results": results}
+
+@api_router.get("/plugins/analytics/events")
+async def get_analytics_events(
+    limit: int = 100,
+    current_user: User = Depends(admin_required)
+):
+    """Get analytics events recorded by the analytics plugin - Admin only"""
+    events = await plugin_manager.get_analytics_events(limit=limit)
+    return {"events": events, "count": len(events)}
+
 # Include the router in the main app
 app.include_router(api_router)
 
@@ -423,6 +558,14 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+@app.on_event("startup")
+async def startup_event():
+    """Seed built-in plugins on first run"""
+    admin_doc = await db.users.find_one({"role": "admin"})
+    admin_id = admin_doc["id"] if admin_doc else "system"
+    await plugin_manager.seed_builtin_plugins(admin_id)
+    logger.info("Plugin system initialised")
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
