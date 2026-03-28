@@ -145,3 +145,31 @@ class Token(BaseModel):
 # Role Update Model
 class RoleUpdate(BaseModel):
     new_role: UserRole
+
+# Plugin Models
+class PluginStatus(str, Enum):
+    ENABLED = "enabled"
+    DISABLED = "disabled"
+    ERROR = "error"
+
+class Plugin(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    name: str
+    description: Optional[str] = None
+    version: str = "1.0.0"
+    status: PluginStatus = PluginStatus.DISABLED
+    hooks: List[str] = []
+    config: Dict[str, Any] = {}
+    is_builtin: bool = False
+    enabled_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+class PluginEvent(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    plugin_id: str
+    hook: str
+    payload: Dict[str, Any] = {}
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+class PluginConfigUpdate(BaseModel):
+    config: Dict[str, Any]

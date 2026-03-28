@@ -5,6 +5,7 @@ import Login from "./components/Login";
 import AdminDashboard from "./components/AdminDashboard";
 import IPTVGenerator from "./components/IPTVGenerator";
 import VPNProxy from "./components/VPNProxy";
+import PluginManager from "./components/PluginManager";
 import "./App.css";
 
 // Protected Route Component
@@ -74,12 +75,20 @@ const AppLayout = () => {
                 Network Security
               </a>
               {user?.role === 'admin' && (
-                <a 
-                  href="/admin" 
-                  className="text-gray-300 hover:text-white px-3 py-2 rounded transition-colors"
-                >
-                  Control Panel
-                </a>
+                <>
+                  <a
+                    href="/admin"
+                    className="text-gray-300 hover:text-white px-3 py-2 rounded transition-colors"
+                  >
+                    Control Panel
+                  </a>
+                  <a
+                    href="/plugins"
+                    className="text-gray-300 hover:text-white px-3 py-2 rounded transition-colors"
+                  >
+                    Plugins
+                  </a>
+                </>
               )}
             </div>
           </div>
@@ -126,13 +135,21 @@ const AppLayout = () => {
               </ProtectedRoute>
             } 
           />
-          <Route 
-            path="/admin" 
+          <Route
+            path="/admin"
             element={
               <ProtectedRoute requiredRole="admin">
                 <AdminDashboard />
               </ProtectedRoute>
-            } 
+            }
+          />
+          <Route
+            path="/plugins"
+            element={
+              <ProtectedRoute requiredRole="admin">
+                <PluginManager />
+              </ProtectedRoute>
+            }
           />
         </Routes>
       </main>

@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  Users, 
-  PlayCircle, 
-  List, 
-  Key, 
-  BarChart3, 
+import {
+  Users,
+  PlayCircle,
+  List,
+  Key,
+  BarChart3,
   Shield,
   Plus,
   Download,
@@ -12,7 +12,8 @@ import {
   Trash2,
   Edit,
   Eye,
-  Copy
+  Copy,
+  Puzzle
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import axios from 'axios';
@@ -260,7 +261,7 @@ const AdminDashboard = () => {
             {/* Quick Actions */}
             <div className="bg-gray-800 rounded-lg p-6">
               <h3 className="text-xl font-bold mb-4">Quick Actions</h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                 <button className="bg-blue-600 hover:bg-blue-700 text-white p-4 rounded-lg flex items-center space-x-3 transition-colors">
                   <Plus size={24} />
                   <span>Add New Channel</span>
@@ -273,6 +274,10 @@ const AdminDashboard = () => {
                   <Key size={24} />
                   <span>Generate Code</span>
                 </button>
+                <a href="/plugins" className="bg-indigo-600 hover:bg-indigo-700 text-white p-4 rounded-lg flex items-center space-x-3 transition-colors">
+                  <Puzzle size={24} />
+                  <span>Plugin Manager</span>
+                </a>
               </div>
             </div>
           </div>

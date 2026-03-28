@@ -16,6 +16,7 @@ from urllib.parse import unquote
 from models import *
 from auth import *
 from iptv_generator import IPTVGenerator, StreamProxy
+from plugin_manager import PluginManager
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -28,6 +29,7 @@ db = client[os.environ['DB_NAME']]
 # Initialize services
 iptv_generator = IPTVGenerator(os.environ.get('REACT_APP_BACKEND_URL', 'http://localhost:8001'))
 stream_proxy = StreamProxy()
+plugin_manager = PluginManager(db)
 
 # Create the main app without a prefix
 app = FastAPI(title="Secure IPTV Manager", version="1.0.0")
@@ -106,9 +108,15 @@ async def login_user(form_data: UserLogin):
         expires_delta=access_token_expires
     )
     
+    await plugin_manager.dispatch_hook("on_login", {
+        "user_id": user.id,
+        "username": user.username,
+        "role": user.role.value,
+    })
+
     return {
         "access_token": access_token,
-        "token_type": "bearer", 
+        "token_type": "bearer",
         "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         "user_id": user.id,
         "role": user.role
@@ -136,7 +144,14 @@ async def create_channel(
     
     channel = IPTVChannel(**channel_data.dict(), created_by=current_user.id)
     await db.channels.insert_one(channel.dict())
-    
+
+    await plugin_manager.dispatch_hook("on_channel_create", {
+        "channel_id": channel.id,
+        "name": channel.name,
+        "category": channel.category.value,
+        "created_by": current_user.id,
+    })
+
     return channel
 
 @api_router.get("/channels", response_model=List[IPTVChannel])
@@ -211,6 +226,14 @@ async def create_playlist(
     )
     
     await db.playlists.insert_one(playlist.dict())
+
+    await plugin_manager.dispatch_hook("on_playlist_create", {
+        "playlist_id": playlist.id,
+        "name": playlist.name,
+        "channel_count": len(playlist.channels),
+        "created_by": current_user.id,
+    })
+
     return playlist
 
 @api_router.get("/playlists", response_model=List[Playlist])
@@ -252,6 +275,13 @@ async def generate_access_code(
     )
     
     await db.access_codes.insert_one(access_code.dict())
+
+    await plugin_manager.dispatch_hook("on_access_code_create", {
+        "code_id": access_code.id,
+        "playlist_id": code_data.playlist_id,
+        "created_by": current_user.id,
+    })
+
     return access_code
 
 @api_router.get("/access-codes", response_model=List[AccessCode])
@@ -406,6 +436,82 @@ async def update_user_role(
     
     return {"message": f"User role updated to {role_data.new_role.value}"}
 
+# =======================
+# PLUGIN ROUTES
+# =======================
+
+@api_router.get("/plugins", response_model=List[Plugin])
+async def list_plugins(current_user: User = Depends(admin_required)):
+    """List all plugins - Admin only"""
+    return await plugin_manager.get_all_plugins()
+
+@api_router.get("/plugins/{plugin_id}", response_model=Plugin)
+async def get_plugin(plugin_id: str, current_user: User = Depends(admin_required)):
+    """Get a single plugin by ID - Admin only"""
+    plugin = await plugin_manager.get_plugin(plugin_id)
+    if not plugin:
+        raise HTTPException(status_code=404, detail="Plugin not found")
+    return plugin
+
+@api_router.put("/plugins/{plugin_id}/enable", response_model=Plugin)
+async def enable_plugin(plugin_id: str, current_user: User = Depends(admin_required)):
+    """Enable a plugin - Admin only"""
+    try:
+        return await plugin_manager.enable_plugin(plugin_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+@api_router.put("/plugins/{plugin_id}/disable", response_model=Plugin)
+async def disable_plugin(plugin_id: str, current_user: User = Depends(admin_required)):
+    """Disable a plugin - Admin only"""
+    try:
+        return await plugin_manager.disable_plugin(plugin_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+@api_router.put("/plugins/{plugin_id}/config", response_model=Plugin)
+async def update_plugin_config(
+    plugin_id: str,
+    config_data: PluginConfigUpdate,
+    current_user: User = Depends(admin_required)
+):
+    """Update plugin configuration - Admin only"""
+    try:
+        return await plugin_manager.update_config(plugin_id, config_data.config)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+@api_router.delete("/plugins/{plugin_id}")
+async def uninstall_plugin(plugin_id: str, current_user: User = Depends(admin_required)):
+    """Uninstall a non-built-in plugin - Admin only"""
+    try:
+        await plugin_manager.uninstall_plugin(plugin_id)
+        return {"message": "Plugin uninstalled successfully"}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@api_router.post("/plugins/hooks/dispatch")
+async def dispatch_hook(
+    hook_data: Dict[str, Any],
+    current_user: User = Depends(admin_required)
+):
+    """Manually dispatch a plugin hook - Admin only"""
+    hook_name = hook_data.get("hook")
+    payload = hook_data.get("payload", {})
+    if not hook_name:
+        raise HTTPException(status_code=400, detail="'hook' field is required")
+    results = await plugin_manager.dispatch_hook(hook_name, payload)
+    return {"dispatched": len(results), "results": results}
+
+@api_router.get("/plugins/analytics/events")
+async def get_analytics_events(
+    limit: int = 100,
+    current_user: User = Depends(admin_required)
+):
+    """Get recent analytics events - Admin only"""
+    events = await plugin_manager.get_analytics_events(limit=limit)
+    return events
+
 # Include the router in the main app
 app.include_router(api_router)
 
@@ -423,6 +529,11 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+@app.on_event("startup")
+async def startup_event():
+    await plugin_manager.seed_builtin_plugins()
+    logger.info("StreamCore superpowers activated — plugins seeded.")
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
