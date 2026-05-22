@@ -1,0 +1,13 @@
+streamlit
+Pillow
+pytesseract
+PyPDF2
+python-docx
+pandas
+openpyxl
+python-pptx
+beautifulsoup4
+chardet
+tabulate
+tqdm
+xlrd
